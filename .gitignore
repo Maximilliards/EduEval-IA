@@ -49,3 +49,10 @@ next-env.d.ts
 *.secret
 secrets.*
 credentials.*
+
+# Temporary backups
+*.bak
+*.bak-*
+
+# Temporary SQL test execution reports
+supabase/tests/*_test_results.txt

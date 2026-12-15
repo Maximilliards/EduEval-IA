@@ -1,0 +1,32 @@
+begin;
+select plan(26);
+
+select has_table('public','document_storage_operations','durable upload operation ledger exists');
+select has_table('public','document_storage_orphan_candidates','untracked orphan candidate ledger exists');
+select ok((select relrowsecurity from pg_catalog.pg_class where oid='public.document_storage_operations'::regclass),'upload operation ledger has RLS enabled');
+select ok((select relrowsecurity from pg_catalog.pg_class where oid='public.document_storage_orphan_candidates'::regclass),'orphan candidate ledger has RLS enabled');
+select ok(exists(select 1 from pg_catalog.pg_policies where schemaname='public' and tablename='document_storage_operations' and policyname='document_storage_operations_select_owner'),'operation ledger has owner-scoped reads');
+select ok(has_table_privilege('authenticated','public.document_storage_operations','SELECT'),'authenticated can read only through RLS');
+select ok(not has_table_privilege('authenticated','public.document_storage_operations','INSERT'),'authenticated cannot insert ledger rows directly');
+select ok(not has_table_privilege('authenticated','public.document_storage_operations','UPDATE'),'authenticated cannot update ledger rows directly');
+select ok(not has_table_privilege('authenticated','public.document_storage_operations','DELETE'),'authenticated cannot delete ledger rows directly');
+select ok(not has_table_privilege('service_role','public.document_storage_operations','SELECT'),'service_role has no direct ledger table privilege');
+select ok(has_function_privilege('authenticated','public.begin_document_storage_operation(uuid,uuid,text,text,text,text,bigint,text)','EXECUTE'),'authenticated can reserve an owner-checked upload');
+select ok(has_function_privilege('authenticated','public.prepare_document_storage_cleanup(uuid)','EXECUTE'),'authenticated can request locked cleanup of own unregistered upload');
+select ok(has_function_privilege('service_role','public.prepare_stale_document_storage_cleanup(uuid,timestamptz)','EXECUTE'),'worker can prepare only stale tracked cleanup');
+select ok(has_function_privilege('service_role','public.record_document_storage_orphan_candidate(text,timestamptz)','EXECUTE'),'worker can durably record old untracked paths');
+select ok(not has_function_privilege('anon','public.begin_document_storage_operation(uuid,uuid,text,text,text,text,bigint,text)','EXECUTE'),'anon cannot reserve uploads');
+select ok((select p.proconfig @> array['search_path=""'] from pg_catalog.pg_proc p where p.oid='public.begin_document_storage_operation(uuid,uuid,text,text,text,text,bigint,text)'::regprocedure),'reservation RPC pins an empty search_path');
+select ok((select p.proconfig @> array['search_path=""'] from pg_catalog.pg_proc p where p.oid='public.register_document_version(uuid,uuid,text,text,text,bigint,text)'::regprocedure),'registration RPC pins an empty search_path');
+select ok(exists(select 1 from pg_catalog.pg_constraint where conrelid='public.document_storage_operations'::regclass and conname='document_storage_operations_idempotency_unique'),'database enforces idempotency-key uniqueness per owner and document');
+select ok(exists(select 1 from pg_catalog.pg_constraint where conrelid='public.document_storage_operations'::regclass and conname='document_storage_operations_path_unique'),'database enforces one operation per Storage path');
+select ok(exists(select 1 from pg_catalog.pg_constraint where conrelid='public.document_versions'::regclass and conname='document_versions_number_unique'),'database prevents duplicate document version numbers');
+select ok(exists(select 1 from pg_catalog.pg_indexes where schemaname='public' and tablename='document_versions' and indexname='document_versions_one_current_per_document'),'database permits at most one current version per document');
+select ok(position('pg_advisory_xact_lock' in pg_catalog.pg_get_functiondef('public.begin_document_storage_operation(uuid,uuid,text,text,text,text,bigint,text)'::regprocedure))>0,'reservation serializes with orphan-path cleanup');
+select ok(position('for update' in lower(pg_catalog.pg_get_functiondef('public.register_document_version(uuid,uuid,text,text,text,bigint,text)'::regprocedure)))>0,'registration locks its operation and document before version numbering');
+select ok(position('document_versions' in pg_catalog.pg_get_functiondef('public.prepare_document_storage_cleanup(uuid)'::regprocedure))>0,'compensation rechecks version references before authorizing deletion');
+select ok(position('first_seen_at' in pg_catalog.pg_get_functiondef('public.prepare_untracked_orphan_cleanup(text,timestamptz)'::regprocedure))>0,'untracked orphan cleanup enforces a second observation delay');
+select ok(position('document_versions' in pg_catalog.pg_get_functiondef('public.finish_untracked_orphan_cleanup(text)'::regprocedure))>0,'orphan finalization rechecks historical version references');
+
+select * from finish();
+rollback;
